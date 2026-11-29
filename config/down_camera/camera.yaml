@@ -1,7 +1,7 @@
 name: down_camera
 driver: usb_cam
 port: /dev/video0
-frame_id: bluerov/camera_down/optical_frame
+frame_id: down_camera/optical_frame
 
 width: 640
 height: 360
@@ -9,7 +9,7 @@ framerate: 10.0
 pixel_format: mjpeg2rgb
 io_method: mmap
 
-stonefish_topic: /bluerov/stonefish/down_camera/image_color
+stonefish_topic: down_camera/image_color
 
 decimated:
   enabled: true

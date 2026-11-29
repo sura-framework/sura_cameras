@@ -157,6 +157,7 @@ def generate_launch_description():
         [
             DeclareLaunchArgument("camera_name"),
             DeclareLaunchArgument("camera_config_dir"),
+            DeclareLaunchArgument("robot_namespace", default_value=""),
             DeclareLaunchArgument("environment", default_value="sim"),
             DeclareLaunchArgument("aruco", default_value="false"),
             OpaqueFunction(function=launch_setup),
