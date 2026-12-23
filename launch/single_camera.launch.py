@@ -75,6 +75,31 @@ def usb_camera(camera_name, camera):
     )
 
 
+def h264_encoder(gstreamer, bitrate, key_int_max):
+    encoder = str(gstreamer.get("encoder", "software")).lower()
+    if encoder == "software":
+        return [
+            "x264enc",
+            "tune=zerolatency",
+            "speed-preset=ultrafast",
+            f"bitrate={bitrate}",
+            f"key-int-max={key_int_max}",
+            f"threads={int(gstreamer.get('threads', 2))}",
+            "!",
+            "video/x-h264,profile=baseline",
+        ]
+    if encoder == "hardware":
+        # Encoder of the Raspberry Pi 4 (/dev/video11), which leaves the CPU almost free.
+        return [
+            "v4l2h264enc",
+            "extra-controls=controls,repeat_sequence_header=1,"
+            f"video_bitrate={bitrate * 1000},h264_i_frame_period={key_int_max}",
+            "!",
+            "video/x-h264,profile=baseline,level=(string)4",
+        ]
+    raise ValueError(f"gstreamer.encoder must be 'software' or 'hardware', got '{encoder}'")
+
+
 def gstreamer_camera(camera_name, camera):
     gstreamer = camera.get("gstreamer", {}) or {}
     width = int(gstreamer.get("width", camera["width"]))
@@ -84,7 +109,6 @@ def gstreamer_camera(camera_name, camera):
     port = int(gstreamer.get("port", 5600))
     bitrate = int(gstreamer.get("bitrate", 3500))
     key_int_max = int(gstreamer.get("key_int_max", framerate))
-    threads = int(gstreamer.get("threads", 2))
 
     return ExecuteProcess(
         cmd=[
@@ -100,14 +124,7 @@ def gstreamer_camera(camera_name, camera):
             "!",
             "videoconvert",
             "!",
-            "x264enc",
-            "tune=zerolatency",
-            "speed-preset=ultrafast",
-            f"bitrate={bitrate}",
-            f"key-int-max={key_int_max}",
-            f"threads={threads}",
-            "!",
-            "video/x-h264,profile=baseline",
+            *h264_encoder(gstreamer, bitrate, key_int_max),
             "!",
             "h264parse",
             "config-interval=1",
@@ -149,7 +166,7 @@ def sim_camera_republisher(camera_name, camera):
     )
 
 
-def decimated(camera_name, camera, environment):
+def decimated(camera_name, camera):
     decimation = camera.get("decimated", {})
     return Node(
         package="sura_cameras",
@@ -157,10 +174,6 @@ def decimated(camera_name, camera, environment):
         namespace=f"{camera_name}/camera",
         name=f"{camera_name}_image_decimator",
         output="log",
-        remappings=[
-            ("image_raw", "image_raw"),
-            ("camera_info", "camera_info"),
-        ],
         parameters=[
             {
                 "decimation_x": int(decimation.get("decimation_x", 2)),
@@ -177,6 +190,11 @@ def decimated(camera_name, camera, environment):
 def aruco_tracker(camera_name, camera, environment):
     aruco_config = os.path.join(camera["config_dir"], "aruco_tracker.yaml")
     parameters = [aruco_config]
+
+    if environment == "real":
+        # usb_cam already gives the raw image. Asking for the compressed one would compress and
+        # decompress every image only to detect the markers.
+        parameters.append({"image_sub_compressed": False, "image_sub_qos.reliability": 1})
 
     return Node(
         package="aruco_opencv",
@@ -221,7 +239,7 @@ def launch_setup(context, *args, **kwargs):
         return nodes
 
     if enabled(camera.get("decimated", {}).get("enabled", False)):
-        nodes.append(decimated(camera_name, camera, environment))
+        nodes.append(decimated(camera_name, camera))
 
     if launch_aruco and os.path.exists(os.path.join(config_dir, "aruco_tracker.yaml")):
         nodes.append(aruco_tracker(camera_name, camera, environment))

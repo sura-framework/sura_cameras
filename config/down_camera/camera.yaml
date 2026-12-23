@@ -20,6 +20,7 @@ gstreamer:
   bitrate: 3500
   key_int_max: 15
   threads: 2
+  encoder: software  # "hardware" uses the H.264 encoder of the Raspberry Pi 4
 
 decimated:
   enabled: true

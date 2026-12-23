@@ -1,6 +1,8 @@
 #include <algorithm>
+#include <chrono>
 #include <memory>
 #include <string>
+#include <utility>
 
 #include <cv_bridge/cv_bridge.h>
 #include <opencv2/imgproc.hpp>
@@ -23,20 +25,34 @@ public:
     height_ = declare_parameter<int>("height", 0);
     interpolation_ = declare_parameter<std::string>("interpolation", "area");
 
-    auto image_qos = rclcpp::QoS(10);
-    image_pub_ = create_publisher<sensor_msgs::msg::Image>("decimated/image_raw", image_qos);
+    image_pub_ = create_publisher<sensor_msgs::msg::Image>("decimated/image_raw", rclcpp::QoS(10));
     camera_info_pub_ =
       create_publisher<sensor_msgs::msg::CameraInfo>("decimated/camera_info", rclcpp::QoS(10));
 
-    image_sub_ = create_subscription<sensor_msgs::msg::Image>(
-      "image_raw", image_qos,
-      std::bind(&ImageDecimator::on_image, this, std::placeholders::_1));
     camera_info_sub_ = create_subscription<sensor_msgs::msg::CameraInfo>(
       "camera_info", rclcpp::QoS(10),
       std::bind(&ImageDecimator::on_camera_info, this, std::placeholders::_1));
+
+    // The full image is received only while someone uses the small one.
+    subscription_timer_ =
+      create_wall_timer(std::chrono::milliseconds(500), [this]() {update_subscription();});
+    update_subscription();
   }
 
 private:
+  void update_subscription()
+  {
+    const bool image_needed =
+      image_pub_->get_subscription_count() > 0 || camera_info_pub_->get_subscription_count() > 0;
+    if (image_needed && !image_sub_) {
+      image_sub_ = create_subscription<sensor_msgs::msg::Image>(
+        "image_raw", rclcpp::QoS(10),
+        std::bind(&ImageDecimator::on_image, this, std::placeholders::_1));
+    } else if (!image_needed) {
+      image_sub_.reset();
+    }
+  }
+
   void on_camera_info(const sensor_msgs::msg::CameraInfo::SharedPtr msg)
   {
     camera_info_ = msg;
@@ -47,17 +63,26 @@ private:
     try {
       const cv_bridge::CvImageConstPtr cv_image = cv_bridge::toCvShare(msg, msg->encoding);
       const cv::Mat cropped = crop(cv_image->image);
-      const cv::Mat output = resize(cropped);
+      const cv::Size size = output_size(cropped);
 
-      cv_bridge::CvImage output_image;
-      output_image.header = msg->header;
-      output_image.encoding = msg->encoding;
-      output_image.image = output;
-      image_pub_->publish(*output_image.toImageMsg());
+      // OpenCV writes the result directly in the message.
+      auto output = std::make_unique<sensor_msgs::msg::Image>();
+      output->header = msg->header;
+      output->encoding = msg->encoding;
+      output->is_bigendian = msg->is_bigendian;
+      output->width = size.width;
+      output->height = size.height;
+      output->step = size.width * cropped.elemSize();
+      output->data.resize(output->step * output->height);
+      cv::Mat output_image(size, cropped.type(), output->data.data(), output->step);
+      cv::resize(
+        cropped, output_image, size, 0.0, 0.0,
+        interpolation_ == "nearest" ? cv::INTER_NEAREST : cv::INTER_AREA);
+      image_pub_->publish(std::move(output));
 
       if (camera_info_) {
         camera_info_pub_->publish(
-          decimated_camera_info(msg->header, cropped.cols, cropped.rows, output.cols, output.rows));
+          decimated_camera_info(msg->header, cropped.cols, cropped.rows, size.width, size.height));
       }
     } catch (const std::exception & ex) {
       RCLCPP_ERROR(get_logger(), "Failed to decimate image: %s", ex.what());
@@ -71,18 +96,13 @@ private:
     return image(cv::Rect(x0, y0, image.cols - x0, image.rows - y0));
   }
 
-  cv::Mat resize(const cv::Mat & image) const
+  cv::Size output_size(const cv::Mat & image) const
   {
     const int safe_decimation_x = std::max(decimation_x_, 1);
     const int safe_decimation_y = std::max(decimation_y_, 1);
     const int output_width = width_ > 0 ? width_ : std::max(image.cols / safe_decimation_x, 1);
     const int output_height = height_ > 0 ? height_ : std::max(image.rows / safe_decimation_y, 1);
-
-    cv::Mat output;
-    const int interpolation =
-      interpolation_ == "nearest" ? cv::INTER_NEAREST : cv::INTER_AREA;
-    cv::resize(image, output, cv::Size(output_width, output_height), 0.0, 0.0, interpolation);
-    return output;
+    return cv::Size(output_width, output_height);
   }
 
   sensor_msgs::msg::CameraInfo decimated_camera_info(
@@ -134,6 +154,7 @@ private:
   rclcpp::Publisher<sensor_msgs::msg::CameraInfo>::SharedPtr camera_info_pub_;
   rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr image_sub_;
   rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr camera_info_sub_;
+  rclcpp::TimerBase::SharedPtr subscription_timer_;
 };
 
 int main(int argc, char ** argv)
